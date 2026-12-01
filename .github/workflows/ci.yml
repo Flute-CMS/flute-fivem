@@ -1,0 +1,135 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: connect
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - name: JavaScript syntax
+        run: for f in server/*.js server/*/*.js html/*.js tests/*.js; do node --check "$f"; done
+      - name: Lua
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq lua-check && luacheck .
+      - name: Locales have the same keys
+        run: |
+          node -e '
+            const fs = require("fs");
+            const keys = (c) => Object.keys(JSON.parse(fs.readFileSync("locales/" + c + ".json"))).sort().join();
+            if (keys("ru") !== keys("en") || keys("uk") !== keys("en")) { console.error("locale keys differ"); process.exit(1); }'
+      - name: Mock site compiles
+        run: python3 -m py_compile tests/mock-cms/server.py tests/mock-cms/verify.py
+
+  test:
+    name: Logic tests (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: [22, 24]
+    defaults:
+      run:
+        working-directory: connect
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: node --test tests/*.test.js
+
+  integration:
+    name: Against the mock site
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: connect
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - run: node tests/integration.js
+
+  fxserver:
+    name: Real FXServer (needs the CFX_LICENSE_KEY secret)
+    runs-on: ubuntu-latest
+    env:
+      CFX_KEY: ${{ secrets.CFX_LICENSE_KEY }}
+    defaults:
+      run:
+        working-directory: connect
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Skip without a license key
+        if: env.CFX_KEY == ''
+        run: echo "FXServer refuses to start without sv_licenseKey (even with sv_lan). Add CFX_LICENSE_KEY to run this job."
+      - name: Download the recommended artifact
+        if: env.CFX_KEY != ''
+        run: |
+          url=$(curl -sSf https://changelogs-live.fivem.net/api/changelog/versions/linux/server | python3 -c 'import json,sys; print(json.load(sys.stdin)["recommended_download"])')
+          mkdir -p fx && curl -sSfL "$url" | tar -xJ -C fx
+      - name: Start the mock site
+        if: env.CFX_KEY != ''
+        run: |
+          python3 tests/mock-cms/server.py 8888 127.0.0.1 &
+          for i in $(seq 1 20); do curl -sf http://127.0.0.1:8888/test/health && exit 0; sleep 0.5; done; exit 1
+      - name: Start FXServer with the resource
+        if: env.CFX_KEY != ''
+        run: |
+          mkdir -p srv/resources
+          sh tools/package.sh
+          (cd srv/resources && unzip -q ../../dist/FluteFiveMConnect-*.zip)
+          cat > srv/server.cfg <<EOF
+          endpoint_add_tcp "0.0.0.0:30120"
+          endpoint_add_udp "0.0.0.0:30120"
+          sv_licenseKey "$CFX_KEY"
+          sv_maxclients 2
+          set flute_url "http://127.0.0.1:8888"
+          set flute_token "flute_srv_0123456789abcdef0123456789abcdef0123456789abcdef"
+          set flute_allow_insecure_http true
+          set flute_allow_raw true
+          add_ace resource.FluteFiveMConnect command allow
+          ensure FluteFiveMConnect
+          EOF
+          (cd srv && bash ../fx/run.sh +exec server.cfg > ../fxserver.log 2>&1 &)
+      - name: Verify what the site received
+        if: env.CFX_KEY != ''
+        run: python3 tests/mock-cms/verify.py http://127.0.0.1:8888 120
+      - name: Server log
+        if: always() && env.CFX_KEY != ''
+        run: cat fxserver.log || true
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [lint, test, integration]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Package
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          test "$(sed -n "s/^version '\(.*\)'/\1/p" connect/fxmanifest.lua)" = "$v" || { echo "tag $v does not match fxmanifest.lua"; exit 1; }
+          (cd connect && sh tools/package.sh)
+          mkdir -p dist
+          cp "connect/dist/FluteFiveMConnect-$v.zip" "dist/flute-fivem-fxserver-$v.zip"
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          files: dist/*.zip
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="menu.css">
+  <script src="vendor/qrcode.js"></script>
+  <script src="tree.js"></script>
+  <script src="menu.js" defer></script>
+</head>
+<body>
+  <section id="menu" class="panel" hidden></section>
+
+  <div id="shade" class="shade" hidden>
+    <section class="dialog">
+      <h2 id="dialog-title" hidden></h2>
+      <p id="dialog-text"></p>
+      <span id="dialog-price" class="price" hidden></span>
+      <img id="qr" alt="" hidden>
+      <div id="link-row" hidden><input id="link" readonly><button id="copy" class="btn" type="button"></button></div>
+      <div class="actions"><button id="no" class="btn" type="button"></button><button id="yes" class="btn primary" type="button"></button></div>
+    </section>
+  </div>
+
+  <div id="toasts"></div>
+  <div id="banner" hidden><strong id="banner-title"></strong><span id="banner-subtitle"></span></div>
+</body>
+</html>
